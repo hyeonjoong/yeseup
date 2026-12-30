@@ -1,0 +1,17 @@
+# Put this file in the top folder of your repository. It is left out of the copy that the agent sees.
+
+[agent]
+model = "haiku"
+file = "CLAUDE.md"        # the file that yeseup again adds the proposed lines to
+# allow_domains = ["pypi.org", "files.pythonhosted.org"]   # if the setup has to download packages
+
+[run]
+runs = 2
+timeout = 300             # seconds for one agent, and for the test command
+
+[setup]
+tests = 3                 # size of the whole suite, so that running a part of it does not count
+
+[[feature]]
+name = "the discount for large orders"
+contains = "edge, cut = STEP[REGION]"     # text that only the right file contains
