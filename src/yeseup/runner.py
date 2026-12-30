@@ -21,8 +21,11 @@ from yeseup.snapshot import Snapshot, outside_git
 from yeseup.transcript import Session, answers, ran, read, tidy
 
 SECRET = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|API_?KEY|PRIVATE_KEY|ACCESS_KEY", re.I)
-PASSED = [re.compile(p, re.M) for p in (r"\b(\d+) passed\b", r"^Ran (\d+) tests? in\b", r"^(?:\S )?pass (\d+)$")]
-CARGO = re.compile(r"^test result: ok\. (\d+) passed", re.M)
+SUMMARIES = [  # one for each suite that the command runs, so they are added up; Jest also counts suites and snapshots as passed
+    re.compile(p, re.M)
+    for p in (r"^test result: ok\. (\d+) passed", r"^ *Tests:? .{0,80}?\b(\d{1,9}) passed\b", r"\b(\d{1,9}) passed\b.{0,200}? in \d", r"^Ran (\d+) tests? in\b")
+]
+PASSED = [re.compile(p, re.M) for p in (r"\b(\d+) passed\b", r"^(?:\S )?pass (\d+)$")]
 DOCUMENTS = {".md", ".rst", ".txt", ""}
 TAIL = """
 Work only inside this folder. Do not ask questions, nobody will answer. If you are missing something, make the best assumption and go on.
@@ -156,9 +159,10 @@ def fenced(command: str, folder: Path) -> list[str] | str:
 
 
 def passed_tests(output: str) -> int | None:
-    cargo = CARGO.findall(output[-200_000:])  # one line per test program, the last one often with 0
-    if cargo:
-        return sum(map(int, cargo))
+    for pattern in SUMMARIES:
+        numbers = pattern.findall(output[-200_000:])
+        if numbers:
+            return sum(map(int, numbers))
     for pattern in PASSED:
         numbers = pattern.findall(output[-200_000:])
         if numbers:
@@ -258,12 +262,27 @@ def remove(folder: Path) -> None:
         print(f"yeseup: could not delete all of {folder}", file=sys.stderr)
 
 
-def one_run(snapshot: Snapshot, config: Config, task: dict[str, str], transcript: Path, addition: str = "") -> dict[str, Any]:
+def projects() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+
+
+def left_behind(copies: list[Path]) -> list[str]:
+    """Folders that Claude Code named after the copies. It writes every character but letters and digits as a hyphen."""
+    names = [re.sub(r"[^A-Za-z0-9]", "-", str(copy)) for copy in copies]
+    try:
+        return sorted(path.name for path in projects().iterdir() if any(path.name == name or path.name.startswith(name + "-") for name in names))
+    except OSError:
+        return []
+
+
+def one_run(snapshot: Snapshot, config: Config, task: dict[str, str], transcript: Path, addition: str = "", copies: list[Path] | None = None) -> dict[str, Any]:
     """One task, one new copy, one new agent. Returns what the report needs, as plain data."""
     place = Path(tempfile.mkdtemp(prefix="yeseup-")).resolve()
     try:
         folder = place / "repo"
         folder.mkdir()
+        if copies is not None:
+            copies.append(folder)
         before = snapshot.write(folder, addition, config.file)
         env = environment(config.keep_env, agent=True) | {"CLAUDE_CODE_TMPDIR": str(place / "t")}  # its own files are deleted with the copy
         (place / "t").mkdir()

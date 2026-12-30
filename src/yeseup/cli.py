@@ -29,7 +29,7 @@ def consent(settings: config.Config, count: int) -> str:
     return CONSENT.format(count=count, program=" ".join(runner.agent_command(settings)[:4]), fence=fence)
 
 
-def measure(taken: snapshot.Snapshot, settings: config.Config, folder: Path, extra: str = "") -> list[dict[str, Any]]:
+def measure(taken: snapshot.Snapshot, settings: config.Config, folder: Path, copies: list[Path], extra: str = "") -> list[dict[str, Any]]:
     todo = [(task, number) for number in range(1, settings.runs + 1) for task in runner.tasks(settings)]
     old = sorted(str(path) for path in Path(tempfile.gettempdir()).glob("yeseup-*"))
     if old:
@@ -37,10 +37,17 @@ def measure(taken: snapshot.Snapshot, settings: config.Config, folder: Path, ext
     results = []
     for place, (task, number) in enumerate(todo, 1):
         print(f"[{place}/{len(todo)}] {task['title']}, run {number}", file=sys.stderr, flush=True)
-        done = runner.one_run(taken, settings, task, folder / f"{task['name']}-{number}.jsonl", extra)
+        done = runner.one_run(taken, settings, task, folder / f"{task['name']}-{number}.jsonl", extra, copies)
         results.append(done | {"number": number})
         print(f"    done: {report.verdict(done['passed'])}, {done['why']}", file=sys.stderr, flush=True)
     return results
+
+
+def tell(copies: list[Path]) -> None:
+    names = runner.left_behind(copies)
+    if names:
+        print(f"Claude Code left {len(names)} folder(s) named after the deleted copies in {runner.projects()}. yeseup does not delete them, you can:", file=sys.stderr)
+        print("\n".join(f"  {name}" for name in names), file=sys.stderr)
 
 
 def save(path: Path, text: str) -> None:
@@ -79,9 +86,9 @@ def command_run(args: argparse.Namespace) -> int:
         raise Problem(f"{folder} exists. Choose another folder with --out, or move the old one away.")
     (folder / "before").mkdir(parents=True)
     save(folder / ".gitignore", "*\n")
-    runs = measure(taken, settings, folder / "before")
+    runs = measure(taken, settings, folder / "before", args.copies)
     result = {"version": 1, "commit": taken.commit, "config": asdict(settings), "notes": taken.notes, "tasks": tasks, "runs": runs}
-    items = obstacles.collect(tasks, runs, taken.files)
+    items = obstacles.collect(tasks, runs, taken.files, taken.absent)
     lines = obstacles.addition(items)
     save(folder / "results.json", json.dumps(result, ensure_ascii=False, indent=1))
     save(folder / "addition.md", lines)
@@ -114,8 +121,8 @@ def command_again(args: argparse.Namespace) -> int:
         number += 1
     (folder / f"after-{number}").mkdir()
     save(folder / f"after-{number}" / "addition.md", lines)
-    after = measure(taken, settings, folder / f"after-{number}", lines)
-    text = report.compare(result, after, obstacles.collect(result["tasks"], after, taken.files), settings.file)
+    after = measure(taken, settings, folder / f"after-{number}", args.copies, lines)
+    text = report.compare(result, after, obstacles.collect(result["tasks"], after, taken.files, taken.absent), settings.file)
     save(folder / f"after-{number}" / "results.json", json.dumps(after, ensure_ascii=False, indent=1))
     save(folder / f"after-{number}" / "compare.md", text)
     print(text)
@@ -144,6 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--run-code", action="store_true", help="agree that code of this repository is run")
     one.set_defaults(work=command_again)
     args = parser.parse_args(argv)
+    args.copies = []  # every copy of this call, for the last message
     for name in ("SIGTERM", "SIGHUP"):  # closing the terminal must also end the agent and delete the copy
         number = getattr(signal, name, None)
         if number and threading.current_thread() is threading.main_thread() and signal.getsignal(number) == signal.SIG_DFL:
@@ -156,3 +164,5 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("yeseup: stopped", file=sys.stderr)
         return 130
+    finally:
+        tell(args.copies)

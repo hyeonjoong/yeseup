@@ -1,6 +1,6 @@
 """Measure how a new agent copes with a repository."""
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 
 class Problem(Exception):

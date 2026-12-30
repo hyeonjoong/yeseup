@@ -537,3 +537,94 @@ def test_repository_without_a_commit(tmp_path, capsys):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     assert main(["look", "--repo", str(tmp_path)]) == 1
     assert "has no commit yet" in capsys.readouterr().err
+
+
+def failing(tool, what, error, *later, purpose="read"):
+    """The obstacles of one run in which this step failed and the later ones worked."""
+    step = {"number": 1, "tool": tool, "what": what, "purpose": purpose, "failed": True, "fenced": False, "empty": False, "error": error, "seconds": 1.0}
+    steps = [step] + [step | {"number": n, "what": text, "failed": False, "error": ""} for n, text in enumerate(later, 2)]
+    run = {"task": "setup", "number": 1, "passed": False, "answer": "", "assumed": [], "person": [], "steps": steps}
+    files = {"README.md": b"See docs, gen.py, lib/x.c, old.md. npm run build", "docs/a.md": b""}
+    return [(item["title"], item["line"]) for item in obstacles.collect([{"name": "setup"}], [run], files, frozenset({"gen.py", "lib"}))]
+
+
+def test_a_failed_read_does_not_deny_what_is_committed():
+    assert failing("Read", "old.md", "File does not exist.") == [("file is not there: old.md", "There is no `old.md`, although the documents name it.")]
+    for what in ("docs", "docs/", ".", "gen.py", "lib/x.c"):  # folders, a file marked export-ignore, a file in a submodule
+        assert failing("Read", what, "") == [(f"could not be read: {what}", "")]
+
+
+def test_a_command_that_works_later_is_not_called_broken():
+    error = "sh: vite: command not found"
+    assert failing("Bash", "npm run build", error, "ls", purpose="run") == [(error, "`npm run build` does not work here (command not found).")]
+    assert failing("Bash", "npm run build", error, "npm run build", purpose="run") == [(error, "")]
+
+
+def test_absent_files_are_known(repo):
+    (repo / ".gitattributes").write_text("shop/coupons.py export-ignore\n", encoding="utf-8")
+    commit(repo)
+    assert snapshot.take(repo).absent == {"shop/coupons.py", "yeseup.toml"}
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        ("Test Suites: 2 passed, 2 total\nTests:       1 skipped, 14 passed, 15 total\nSnapshots:   1 passed, 1 total\n", 14),
+        (" Test Files  2 passed (2)\n      Tests  7 passed (7)\n", 7),
+        ("== 3 passed in 0.01s ==\n== 2 passed, 1 warning in 0.02s ==\n", 5),
+        ("Ran 4 tests in 0.1s\n\nOK\nRan 1 test in 0.1s\n\nOK\n", 5),
+        ("5 passed\n", 5),
+        ("\u2139 tests 3\n\u2139 pass 3\n", 3),
+    ],
+)
+def test_tests_are_counted_not_suites_or_snapshots(output, expected):
+    assert runner.passed_tests(output) == expected
+
+
+def test_a_logged_traceback_is_no_failure_when_the_tests_passed():
+    log = "Traceback (most recent call last):\nValueError: expected\n"
+    good = "python3 -m unittest 2>&1 | tail -20"
+    pairs = [(good, log + "Ran 2 tests in 0.1s\n\nOK", False), ("pytest", log + "== 2 passed in 0.1s ==", False), ("pytest | tail -3", log + "== 1 failed, 2 passed in 0.1s ==", False)]
+    pairs += [("python3 -m unittest -v", log, False), ("python3 seed.py; pytest", log + "2 passed in 0.1s", False)]
+    assert [step.failed for step in session(*pairs).steps] == [False, False, True, True, True]
+
+
+def test_addition_keeps_a_guide_written_in_other_case(repo, tmp_path):
+    (repo / "Claude.md").write_text("# Rules\n", encoding="utf-8", newline="\n")
+    commit(repo)
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    before = snapshot.take(repo).write(folder, "- new\n")
+    if (folder / "CLAUDE.MD").exists():  # one file on this disk
+        assert (folder / "Claude.md").read_text(encoding="utf-8") == "# Rules\n\n- new\n"
+    assert runner.changes(before, folder) == {}
+
+
+@pytest.mark.parametrize("last", [0, 1])
+def test_folders_left_by_claude_code_are_named_and_kept(repo, tmp_path, monkeypatch, capsys, last):
+    """The agent makes a folder as Claude Code does. It is named at the end, also when the measurement ends with an error."""
+    home = tmp_path / "claude home"
+    (home / "projects" / "-other-yeseup-abc-repo").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    agent = tmp_path / "agent.py"
+    agent.write_text(
+        "import os, pathlib, re, runpy, sys\n"
+        "name = re.sub('[^A-Za-z0-9]', '-', os.getcwd())\n"
+        "(pathlib.Path(os.environ['CLAUDE_CONFIG_DIR']) / 'projects' / name / 'memory').mkdir(parents=True)\n"
+        f"runpy.run_path({str(FAKE)!r}) if {last} == 0 else None\n",
+        encoding="utf-8",
+    )
+    (repo / "yeseup.toml").write_text(SETTINGS.replace(json.dumps(str(FAKE)), json.dumps(str(agent))), encoding="utf-8")
+    assert main(["run", "--repo", str(repo), "--out", str(tmp_path / "out"), "--run-code", "--runs", "1"]) == last
+    made = sorted(path.name for path in (home / "projects").iterdir() if path.name != "-other-yeseup-abc-repo")
+    assert len(made) == (1 if last else 3)
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[-len(made) - 1] == f"Claude Code left {len(made)} folder(s) named after the deleted copies in {home / 'projects'}. yeseup does not delete them, you can:"
+    assert lines[-len(made) :] == [f"  {name}" for name in made]
+
+
+def test_an_agent_that_does_nothing_is_reported():
+    """For example one that is not logged in: a message and an error, no step."""
+    error = json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in", "num_turns": 1, "duration_ms": 50, "total_cost_usd": 0})
+    read = transcript.read(event("assistant", 1, {"type": "text", "text": "Not logged in"}) + "\n" + error)
+    assert (read.steps, read.says, read.problem) == ([], "Not logged in", "Not logged in")

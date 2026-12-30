@@ -48,6 +48,7 @@ class Snapshot:
     files: dict[str, bytes]  # what the copy starts with, by path
     notes: list[str]
     archive: bytes
+    absent: frozenset[str] = frozenset()  # committed, but not in the copy; submodules by their folder
 
     def text(self, path: str) -> str:
         return self.files[path].decode("utf-8", "replace")
@@ -71,6 +72,8 @@ class Snapshot:
             target = folder / file
             if target.is_symlink():
                 raise Problem(f"{file} is a symbolic link. Set another file in [agent] of {NAME}.")
+            if target.exists():  # on macOS and Windows Claude.md and CLAUDE.md are one file
+                file = next((name for name in files if name.lower() == file.lower()), file)
             old = files.get(file, b"")
             files[file] = (old.rstrip() + b"\n\n" if old.strip() else b"") + addition.strip().encode("utf-8") + b"\n"
             target.write_bytes(files[file])
@@ -101,16 +104,16 @@ def take(repo: Path, commit: str = "HEAD") -> Snapshot:
     if waiting:
         notes.append(f"{len(waiting)} uncommitted change(s) are not in the copy, as for anyone who clones.")
     entries = [line for line in git(top, "ls-tree", "-r", "-z", sha).split(b"\0") if line]
-    modules = sum(line.startswith(b"160000") for line in entries)
+    modules = {line.split(b"\t", 1)[1].decode("utf-8", "replace") for line in entries if line.startswith(b"160000")}
     if modules:
-        notes.append(f"{modules} submodule(s) are empty in the copy.")
+        notes.append(f"{len(modules)} submodule(s) are empty in the copy.")
     regular = {line.split(b"\t", 1)[1].decode("utf-8", "replace") for line in entries if line.startswith(b"100")}
-    hidden = len(regular - set(files) - {NAME})
+    hidden = regular - set(files) - {NAME}
     if hidden:
-        notes.append(f"{hidden} committed file(s) are missing in the copy because .gitattributes marks them export-ignore.")
+        notes.append(f"{len(hidden)} committed file(s) are missing in the copy because .gitattributes marks them export-ignore.")
     if any(name.lower() in AGENT_SETTINGS for name in files):
         notes.append("The .claude/settings files are left out of the copy: they can start programs and open the sandbox.")
     pointers = sum(text.startswith(b"version https://git-lfs.github.com/spec/") for text in files.values())
     if pointers:
         notes.append(f"{pointers} file(s) are Git LFS pointers in the copy, not the real content.")
-    return Snapshot(sha, files, notes, archive)
+    return Snapshot(sha, files, notes, archive, frozenset(hidden | modules | {NAME}))

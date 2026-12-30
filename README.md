@@ -96,7 +96,7 @@ The built-in agent runs in the sandbox of Claude Code. What that limits, tried o
 What it does not limit:
 
 - Shell commands can read every file that you can read, also outside the copy, and what they read goes to the model. For a repository that you do not trust, use a separate account or machine.
-- They can also write in the temporary folder that Claude Code gives its shells (`/tmp/claude-` and your user number). All your sessions share it and yeseup does not clean it. Claude Code may keep very long outputs under `~/.claude/projects`.
+- They can also write in the temporary folder that Claude Code gives its shells (`/tmp/claude-` and your user number). All your sessions share it and yeseup does not clean it. Claude Code can also leave a folder under `~/.claude/projects` that is named after the temporary copy, for example when a command prints very much. yeseup does not delete such folders. It lists their exact names at the end, so that you can.
 - On macOS the second run of the test command writes only in the copy and reaches only this computer. On Linux and Windows it has no sandbox.
 - With your own `command`, limits are up to you.
 

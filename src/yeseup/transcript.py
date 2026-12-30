@@ -75,6 +75,14 @@ class Session:
     problem: str = ""  # the agent itself did not work
 
 
+def passed_with_a_log(step: Step) -> bool:
+    """Tests that passed can print a traceback that they expect. With several commands in one step it stays unclear whose it is."""
+    alone = not re.search(r"[;&|\n]", tidy(step.what))
+    others = [found for found in HIDDEN.findall(step.output) if not found.startswith("Traceback")]
+    last = next((line for line in reversed(step.output.splitlines()) if line.strip()), "")
+    return alone and not others and re.search(r"^OK\b|\b\d{1,9} passed\b", last) is not None and not re.search(r"\d (?:failed|error)", last)
+
+
 def _time(event: dict[str, Any]) -> float | None:
     try:
         return datetime.fromisoformat(event["timestamp"]).timestamp()
@@ -133,6 +141,8 @@ def read(text: str, folder: str = "") -> Session:
                 if step.tool == "Bash" and not step.failed:
                     found = HIDDEN.search(step.output)
                     step.failed = bool(found) and (step.purpose in ("test", "install") or found[0] == "command not found")
+                    if step.failed and passed_with_a_log(step):
+                        step.failed = False
                 step.fenced = step.failed and bool(FENCE.search(step.output))
                 step.empty = step.tool in ("Grep", "Glob") and step.output.strip().lower().startswith(("no files found", "no matches found", "found 0"))
         elif event.get("type") == "result":
@@ -144,7 +154,7 @@ def read(text: str, folder: str = "") -> Session:
                 session.problem = str(event.get("result") or event.get("subtype"))[:300]
     # A step costs the time until the next message with steps; steps sent together share it.
     ends = [group[0].start for group in groups[1:]] + [now]
-    for group, end in zip(groups, ends, strict=True):
+    for group, end in zip(groups, ends, strict=False):  # without any step there is one end and no group
         for step in group:
             step.seconds = max(0.0, end - group[0].start) / len(group)
     if not seen_result and not session.problem:

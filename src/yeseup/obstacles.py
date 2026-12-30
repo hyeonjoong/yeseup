@@ -14,12 +14,18 @@ def one_line(text: str, longest: int = 160) -> str:
     return text if len(text) <= longest else text[: longest - 3] + "..."
 
 
-def collect(tasks: list[dict[str, str]], runs: list[dict[str, Any]], files: dict[str, bytes]) -> list[dict[str, Any]]:
+def collect(tasks: list[dict[str, str]], runs: list[dict[str, Any]], files: dict[str, bytes], absent: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
     """Every step is counted once at most, so the costs can be added up."""
     by_name = {task["name"]: task for task in tasks}
     guides = "\n".join(text.decode("utf-8", "replace") for name, text in files.items() if name.lower().startswith(GUIDES))
     checked = [run["answer"] for run in runs if run["task"] in ("setup", "change") and run["passed"] and not re.search(r"[`\n]", run["answer"])]
     best = max(checked, key=lambda command: (checked.count(command), -len(command))) if checked else ""
+
+    def there(path: str) -> bool:
+        """Committed, as a file or a folder, also when it is missing in the copy."""
+        path = path.removeprefix("./").rstrip("/")
+        return path in ("", ".") or any(name == path or name.startswith(path + "/") for name in files | dict.fromkeys(absent)) or any(path.startswith(name + "/") for name in absent)
+
     found: dict[tuple[str, str], dict[str, Any]] = {}
 
     def add(kind: str, title: str, run: dict[str, Any], step: dict[str, Any] | None, line: str = "", worked: str = "") -> None:
@@ -49,10 +55,11 @@ def collect(tasks: list[dict[str, str]], runs: list[dict[str, Any]], files: dict
                 if purpose == "test" and best:
                     line = f"Run the whole test suite with `{best}`."
                 elif step["tool"] == "Read":
-                    line = f"There is no `{what}`, although the documents name it." if what in guides and what not in files else ""
-                elif MISSING.search(step["error"]) and tidy(step["what"]) in guides:
+                    line = f"There is no `{what}`, although the documents name it." if what in guides and not there(what) else ""
+                elif MISSING.search(step["error"]) and tidy(step["what"]) in guides and not any(tidy(s["what"]) == tidy(step["what"]) for s in later):
                     line = f"`{what}` does not work here ({MISSING.search(step['error'])[0]})."  # not the whole message: a repository can print anything
-                title = f"file is not there: {what}" if step["tool"] == "Read" else one_line(re.sub(r" in [\d.]+s\b", "", step["error"])) or f"{what} (no clear message)"
+                unread = f"{'could not be read' if there(what) else 'file is not there'}: {what}"
+                title = unread if step["tool"] == "Read" else one_line(re.sub(r" in [\d.]+s\b", "", step["error"])) or f"{what} (no clear message)"
                 add("failed", "the tests failed or did not start" if purpose == "test" else title, run, step, line, worked)
             elif step["empty"]:
                 add("vain", f"search without a result: {what}", run, step)
